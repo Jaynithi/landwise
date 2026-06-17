@@ -1965,9 +1965,9 @@ def add_legal_advisor_note(
         section.final_content += advisor_note
     else:
         section.final_content = section.ai_draft_content or "" + advisor_note
-
+    
     db.commit()
-
+    
     return {
         "status": "success",
         "message": "Legal advisor note added successfully"
@@ -1977,6 +1977,11 @@ def add_legal_advisor_note(
 # ══════════════════════════════════════════════════════════════
 #  BULK INTAKE ENDPOINT
 # ══════════════════════════════════════════════════════════════
+
+def _write_intake_file(path: str, content: bytes) -> None:
+    with open(path, "wb") as fh:
+        fh.write(content)
+
 
 def build_stream_event(event_type: str, **fields) -> str:
     """Serialize one ndjson stream event line (matches the validate convention)."""
@@ -2024,8 +2029,7 @@ async def bulk_intake(
         for filename, content, file_hash in staged:
             yield build_stream_event("sub_log", message=f"Extracting {filename}…")
             file_path = os.path.join(scratch_dir, filename)
-            with open(file_path, "wb") as fh:
-                fh.write(content)
+            await asyncio.to_thread(_write_intake_file, file_path, content)
 
             extracted = await asyncio.to_thread(extract_survey_fields, file_path)
 
