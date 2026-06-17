@@ -254,7 +254,7 @@ class ExtractionJob(Base):
     status = Column(
         String(20), nullable=False, default='queued'
     )  # queued, running, completed, failed
-    model_version = Column(String(50), nullable=False, default='gemini-2.5-flash')
+    model_version = Column(String(50), nullable=False, default='gemini-3.5-flash')
     ocr_engine = Column(String(50), nullable=False, default='gemini-vision')
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
@@ -611,4 +611,36 @@ class ChatMessage(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     parcel = relationship("Parcel")
+
+
+# ══════════════════════════════════════════════════════════════
+#  INTAKE STAGING: bulk-upload documents before parcels exist
+# ══════════════════════════════════════════════════════════════
+class IntakeBatch(Base):
+    __tablename__ = "intake_batches"
+
+    id = Column(String, primary_key=True, default=gen_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False, index=True)
+    status = Column(String(20), nullable=False, default='extracting')  # extracting, ready, committed, failed
+    created_by = Column(String, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class IntakeItem(Base):
+    __tablename__ = "intake_items"
+
+    id = Column(String, primary_key=True, default=gen_uuid)
+    batch_id = Column(String, ForeignKey("intake_batches.id"), nullable=False, index=True)
+    original_filename = Column(String(500), nullable=False)
+    storage_key = Column(String(1000), nullable=True)
+    file_content = Column(LargeBinary, nullable=True)
+    checksum_sha256 = Column(String(64), nullable=True)
+    survey_number = Column(String(50), nullable=True)
+    subdivisions = Column(JSONB, nullable=True)             # list[str] of extracted subdivisions
+    confidence = Column(Numeric(5, 2), nullable=True)
+    page_number = Column(SmallInteger, nullable=True)
+    status = Column(String(20), nullable=False, default='pending')  # pending, extracting, extracted, failed, needs_attention
+    error_message = Column(Text, nullable=True)
+    assigned_survey = Column(String(50), nullable=True)     # user override at review time
+    assigned_subdivisions = Column(JSONB, nullable=True)    # user override at review time
 
