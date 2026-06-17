@@ -25,7 +25,8 @@ from common.landwise_models import (
     DocumentAnnotation, Owner, OwnershipTransfer,
     Encumbrance, RiskFlag, ConsistencyCheck, ConsistencyMismatch,
     ChecklistItem, LegalOpinion, OpinionSection,
-    AuditLog, Notification, ExternalFetchLog, AnalysisResult, gen_uuid
+    AuditLog, Notification, ExternalFetchLog, AnalysisResult, gen_uuid,
+    IntakeBatch, IntakeItem,
 )
 from services.gatekeeper import GatekeeperService
 from services.audit_service import AuditService
@@ -35,6 +36,10 @@ from api.validate.handler import handle_validate
 import shutil
 import zipfile
 import tempfile
+import asyncio
+from fastapi.responses import StreamingResponse
+from api.landwise.intake_extractor import extract_survey_fields
+from api.landwise.intake_grouping import group_items, plan_commit
 
 logger = logging.getLogger(__name__)
 
@@ -1960,10 +1965,102 @@ def add_legal_advisor_note(
         section.final_content += advisor_note
     else:
         section.final_content = section.ai_draft_content or "" + advisor_note
-    
+
     db.commit()
-    
+
     return {
         "status": "success",
         "message": "Legal advisor note added successfully"
     }
+
+
+# ══════════════════════════════════════════════════════════════
+#  BULK INTAKE ENDPOINT
+# ══════════════════════════════════════════════════════════════
+
+def build_stream_event(event_type: str, **fields) -> str:
+    """Serialize one ndjson stream event line (matches the validate convention)."""
+    payload = {"type": event_type}
+    payload.update(fields)
+    return json.dumps(payload) + "\n"
+
+
+@router.post("/projects/{project_id}/intake")
+async def bulk_intake(
+    project_id: str,
+    files: List[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+):
+    """
+    Stage a batch of parcel-less documents, extract survey/subdivision from each,
+    and stream per-file progress as ndjson. Documents are NOT filed into parcels
+    here — that happens at /intake/{batch_id}/commit after user review.
+    """
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    # Read file bytes up-front (the request body is gone once streaming starts).
+    staged = []
+    seen_hashes = set()
+    for f in files:
+        content = await f.read()
+        file_hash = hashlib.sha256(content).hexdigest()
+        if file_hash in seen_hashes:
+            continue  # dedupe identical files within the batch
+        seen_hashes.add(file_hash)
+        staged.append((f.filename, content, file_hash))
+
+    batch = IntakeBatch(id=gen_uuid(), project_id=project_id, status="extracting")
+    db.add(batch)
+    db.commit()
+
+    scratch_dir = os.path.join("tmp", "work", "_intake", batch.id)
+    os.makedirs(scratch_dir, exist_ok=True)
+
+    async def stream():
+        yield build_stream_event("step_start", step="extract")
+        result_items = []
+        for filename, content, file_hash in staged:
+            yield build_stream_event("sub_log", message=f"Extracting {filename}…")
+            file_path = os.path.join(scratch_dir, filename)
+            with open(file_path, "wb") as fh:
+                fh.write(content)
+
+            extracted = await asyncio.to_thread(extract_survey_fields, file_path)
+
+            item = IntakeItem(
+                id=gen_uuid(),
+                batch_id=batch.id,
+                original_filename=filename,
+                storage_key=file_path,
+                file_content=content,
+                checksum_sha256=file_hash,
+                survey_number=extracted["survey_number"],
+                subdivisions=extracted["subdivisions"],
+                confidence=extracted["confidence"],
+                page_number=extracted["page_number"],
+                status=extracted["status"],
+            )
+            db.add(item)
+            db.commit()
+
+            result_items.append({
+                "id": item.id,
+                "original_filename": filename,
+                "survey_number": extracted["survey_number"],
+                "subdivisions": extracted["subdivisions"],
+                "confidence": extracted["confidence"],
+                "status": extracted["status"],
+            })
+            yield build_stream_event(
+                "partial_result",
+                data=result_items[-1],
+            )
+
+        batch.status = "ready"
+        db.commit()
+        yield build_stream_event("step_complete", step="extract", status="success")
+        yield build_stream_event("result", data={"batch_id": batch.id, "items": result_items})
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
