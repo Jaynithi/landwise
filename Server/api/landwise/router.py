@@ -2068,3 +2068,36 @@ async def bulk_intake(
         yield build_stream_event("result", data={"batch_id": batch.id, "items": result_items})
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+def serialize_intake_item(item) -> dict:
+    """Public shape of one staged intake item (no file bytes)."""
+    return {
+        "id": item.id,
+        "original_filename": item.original_filename,
+        "survey_number": item.survey_number,
+        "subdivisions": item.subdivisions or [],
+        "confidence": float(item.confidence) if item.confidence is not None else 0.0,
+        "status": item.status,
+    }
+
+
+@router.get("/intake/{batch_id}")
+def get_intake_batch(batch_id: str, db: Session = Depends(get_db)):
+    """Return the grouped state of a staged intake batch for the review screen."""
+    batch = db.query(IntakeBatch).filter(IntakeBatch.id == batch_id).first()
+    if not batch:
+        raise HTTPException(404, "Intake batch not found")
+
+    items = db.query(IntakeItem).filter(IntakeItem.batch_id == batch_id).all()
+    serialized = [serialize_intake_item(i) for i in items]
+    by_id = {s["id"]: s for s in serialized}
+
+    grouped = group_items(serialized)
+    return {
+        "batch_id": batch_id,
+        "status": batch.status,
+        "groups": grouped["groups"],
+        "needs_attention": [by_id[i] for i in grouped["needs_attention"]],
+        "items": serialized,
+    }

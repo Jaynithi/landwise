@@ -20,3 +20,24 @@ def test_build_stream_event_result_carries_payload():
     parsed = json.loads(line)
     assert parsed["type"] == "result"
     assert parsed["data"]["batch_id"] == "b1"
+
+
+from api.landwise.router import serialize_intake_item
+
+
+class _FakeItem:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def test_serialize_intake_item_shape():
+    item = _FakeItem(
+        id="i1", original_filename="deed.pdf", survey_number="12",
+        subdivisions=["3"], confidence=0.9, status="extracted",
+    )
+    out = serialize_intake_item(item)
+    assert out == {
+        "id": "i1", "original_filename": "deed.pdf",
+        "survey_number": "12", "subdivisions": ["3"],
+        "confidence": 0.9, "status": "extracted",
+    }
