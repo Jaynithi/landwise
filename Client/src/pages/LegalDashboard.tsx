@@ -108,6 +108,7 @@ import DocChat from "@/features/analysis/components/DocChat";
 import { ValidationResults } from "@/features/analysis/components/AnalysisDashboard";
 import { RiskScoreCard } from "@/features/analysis/components/RiskScoreCard";
 import { getFileUrl, API_BASE_URL } from "@/lib/api";
+import { BulkIntakeDialog } from "@/features/intake/components/BulkIntakeDialog";
 
 interface Project {
   id: string;
@@ -2922,6 +2923,7 @@ function ProjectOverview({ project, parcels, stats, onSelectParcel }: { project:
           </p>
         </div>
         <div className="flex gap-4">
+          <BulkIntakeDialog projectId={project.id} />
           <RegisterParcelDialog projectId={project.id} />
         </div>
       </div>
@@ -2963,8 +2965,11 @@ function ProjectOverview({ project, parcels, stats, onSelectParcel }: { project:
             <div className="col-span-full py-20 text-center border-2 border-dashed border-slate-200 rounded-3xl">
                <LayoutDashboard className="w-12 h-12 text-slate-200 mx-auto mb-4" />
                <h3 className="text-lg font-bold text-slate-400">No survey numbers registered</h3>
-               <p className="text-sm text-slate-500 mb-6">Begin by registering the first survey number for this project.</p>
-               <RegisterParcelDialog projectId={project.id} />
+               <p className="text-sm text-slate-500 mb-6">Upload your documents and we'll register the surveys automatically — or add one manually.</p>
+               <div className="flex items-center justify-center gap-2">
+                 <BulkIntakeDialog projectId={project.id} />
+                 <RegisterParcelDialog projectId={project.id} />
+               </div>
             </div>
           )}
         </div>
