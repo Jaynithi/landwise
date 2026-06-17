@@ -2070,6 +2070,116 @@ async def bulk_intake(
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
+class IntakeCommit(BaseModel):
+    groups: List[dict]
+
+
+def build_extracted_fields(document_id: str, survey_number: str, subdivision) -> list:
+    """Field rows (as kwargs dicts) to persist the auto-extracted identification."""
+    rows = [{
+        "id": gen_uuid(),
+        "document_id": document_id,
+        "field_key": "survey_number",
+        "raw_value": survey_number,
+    }]
+    if subdivision:
+        rows.append({
+            "id": gen_uuid(),
+            "document_id": document_id,
+            "field_key": "subdivision",
+            "raw_value": subdivision,
+        })
+    return rows
+
+
+@router.post("/intake/{batch_id}/commit")
+def commit_intake(batch_id: str, body: IntakeCommit, db: Session = Depends(get_db)):
+    """
+    Promote confirmed groups into parcels + documents. Atomic: any failure rolls
+    the whole commit back. A document referenced by multiple groups is filed under
+    each parcel as its own LandwiseDocument row sharing the same bytes/checksum.
+    """
+    batch = db.query(IntakeBatch).filter(IntakeBatch.id == batch_id).first()
+    if not batch:
+        raise HTTPException(404, "Intake batch not found")
+
+    items = db.query(IntakeItem).filter(IntakeItem.batch_id == batch_id).all()
+    items_by_id = {i.id: i for i in items}
+
+    plans = plan_commit(items_by_id, body.groups)
+    created = []
+    try:
+        for plan in plans:
+            # Reuse existing active parcel or create a new one (mirrors create_parcel).
+            parcel = db.query(Parcel).filter(
+                Parcel.project_id == batch.project_id,
+                Parcel.survey_number == plan["survey_number"],
+                Parcel.subdivision == plan["subdivision"],
+                Parcel.is_active == True,
+            ).first()
+            if not parcel:
+                parcel = Parcel(
+                    id=gen_uuid(),
+                    project_id=batch.project_id,
+                    survey_number=plan["survey_number"],
+                    subdivision=plan["subdivision"],
+                    district=plan["district"],
+                    taluk=plan["taluk"],
+                    village=plan["village"],
+                    status="in_review",
+                )
+                db.add(parcel)
+                db.flush()
+                ChecklistService.create_default_checklist(parcel.id, db)
+
+            doc_count = 0
+            for item_id in plan["item_ids"]:
+                item = items_by_id.get(item_id)
+                if not item:
+                    continue
+                # Skip if this exact file already filed under this parcel.
+                exists = db.query(LandwiseDocument).filter(
+                    LandwiseDocument.parcel_id == parcel.id,
+                    LandwiseDocument.checksum_sha256 == item.checksum_sha256,
+                    LandwiseDocument.deleted_at.is_(None),
+                ).first()
+                if exists:
+                    continue
+                doc = LandwiseDocument(
+                    id=gen_uuid(),
+                    parcel_id=parcel.id,
+                    document_type="MISC",
+                    source="uploaded",
+                    original_filename=item.original_filename,
+                    storage_key=item.storage_key or "",
+                    file_content=item.file_content,
+                    file_size_bytes=len(item.file_content) if item.file_content else None,
+                    checksum_sha256=item.checksum_sha256,
+                    extraction_status="completed",
+                    extraction_confidence=item.confidence,
+                )
+                db.add(doc)
+                db.flush()
+                for row in build_extracted_fields(doc.id, parcel.survey_number, parcel.subdivision):
+                    db.add(ExtractedField(**row))
+                doc_count += 1
+
+            created.append({
+                "id": parcel.id,
+                "survey_number": parcel.survey_number,
+                "subdivision": parcel.subdivision,
+                "document_count": doc_count,
+            })
+
+        batch.status = "committed"
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(500, f"Intake commit failed and was rolled back: {e}") from e
+
+    return {"status": "success", "created_parcels": created}
+
+
 def serialize_intake_item(item) -> dict:
     """Public shape of one staged intake item (no file bytes)."""
     return {
