@@ -2118,24 +2118,40 @@ def commit_intake(batch_id: str, body: IntakeCommit, db: Session = Depends(get_d
                 Parcel.is_active == True,
             ).first()
             if not parcel:
-                parcel = Parcel(
-                    id=gen_uuid(),
-                    project_id=batch.project_id,
-                    survey_number=plan["survey_number"],
-                    subdivision=plan["subdivision"],
-                    district=plan["district"],
-                    taluk=plan["taluk"],
-                    village=plan["village"],
-                    status="in_review",
-                )
-                db.add(parcel)
-                db.flush()
-                ChecklistService.create_default_checklist(parcel.id, db)
+                # Mirror create_parcel: restore a soft-deleted parcel with the
+                # same identity instead of creating a duplicate.
+                deleted = db.query(Parcel).filter(
+                    Parcel.project_id == batch.project_id,
+                    Parcel.survey_number == plan["survey_number"],
+                    Parcel.subdivision == plan["subdivision"],
+                    Parcel.is_active == False,
+                ).first()
+                if deleted:
+                    deleted.is_active = True
+                    deleted.deleted_at = None
+                    deleted.status = "in_review"
+                    parcel = deleted
+                    db.flush()
+                else:
+                    parcel = Parcel(
+                        id=gen_uuid(),
+                        project_id=batch.project_id,
+                        survey_number=plan["survey_number"],
+                        subdivision=plan["subdivision"],
+                        district=plan["district"],
+                        taluk=plan["taluk"],
+                        village=plan["village"],
+                        status="in_review",
+                    )
+                    db.add(parcel)
+                    db.flush()
+                    ChecklistService.create_default_checklist(parcel.id, db)
 
             doc_count = 0
             for item_id in plan["item_ids"]:
                 item = items_by_id.get(item_id)
                 if not item:
+                    logger.warning(f"Intake commit: item {item_id} not in batch {batch_id}; skipping")
                     continue
                 # Skip if this exact file already filed under this parcel.
                 exists = db.query(LandwiseDocument).filter(
