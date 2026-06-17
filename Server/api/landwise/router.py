@@ -2028,7 +2028,8 @@ async def bulk_intake(
         result_items = []
         for filename, content, file_hash in staged:
             yield build_stream_event("sub_log", message=f"Extracting {filename}…")
-            file_path = os.path.join(scratch_dir, filename)
+            safe_name = os.path.basename(filename)
+            file_path = os.path.join(scratch_dir, safe_name)
             await asyncio.to_thread(_write_intake_file, file_path, content)
 
             extracted = await asyncio.to_thread(extract_survey_fields, file_path)

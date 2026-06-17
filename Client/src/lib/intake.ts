@@ -23,6 +23,12 @@ export interface IntakeBatchState {
 
 const CONFIDENCE_THRESHOLD = 0.5;
 
+function normalizeSurvey(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const s = value.replace(/\s*[-/]\s*/g, "/").replace(/\s+/g, " ").trim();
+  return s || null;
+}
+
 /** Mirror of the backend group_items: group by survey/subdivision, route the rest to needs-attention. */
 export function groupIntakeResults(items: IntakeItem[]): {
   groups: IntakeGroup[];
@@ -32,7 +38,7 @@ export function groupIntakeResults(items: IntakeItem[]): {
   const needsAttention: IntakeItem[] = [];
 
   for (const item of items) {
-    const survey = item.survey_number?.trim();
+    const survey = normalizeSurvey(item.survey_number);
     if (item.status !== "extracted" || !survey || (item.confidence ?? 0) < CONFIDENCE_THRESHOLD) {
       needsAttention.push(item);
       continue;
