@@ -29,3 +29,8 @@ Server/test_output/
 
 Server/*.dump
 Server/landwiseai.dump
+
+# Temp / debug artifacts
+Server/tmp_*.json
+Server/ec_timeline.txt
+/package-lock.json
